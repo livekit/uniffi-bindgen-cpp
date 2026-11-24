@@ -57,7 +57,7 @@ function(runtime_test TEST_NAME)
     endif()
 endfunction()
 
-runtime_test(async_executor_unit tests/async_executor_unit/peer.cpp)
+runtime_test(async_executor tests/async_executor/peer.cpp)
 
 # Add a bindings test case
 macro(test_case TEST_NAME)

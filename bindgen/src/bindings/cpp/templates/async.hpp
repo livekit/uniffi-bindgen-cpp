@@ -3,8 +3,10 @@ using AsyncTask = std::function<void()>;
 
 namespace detail {
 
-// Generated components in a linked C++ image share one worker and its FIFO queue.
-// Keep worker tasks short. Shutdown also tracks first polls that run on calling threads.
+// The AsyncExecutor class implements a runtime for async function calls to be implemented by,
+// as C++ has no native async runtime. This class is not intended to be used directly, but
+// instead via a singleton that bindgen generated code can access easily and manages global
+// state of the runtime.
 class AsyncExecutor {
   public:
     AsyncExecutor() : worker_([this] { run(); }) {}
