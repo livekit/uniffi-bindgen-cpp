@@ -39,6 +39,9 @@ Regardless of the generation method, these files are produced:
 * `path/to/definitions.cpp`
 * `path/to/definitions_scaffolding.hpp`
 
+When the input contains async functions, the generator also emits `runtime/async.hpp`.
+Keep the `runtime` directory alongside the generated headers that include it.
+
 # How to integrate bindings
 
 To integrate the bindings into your projects, simply add the generated bindings files to your project.

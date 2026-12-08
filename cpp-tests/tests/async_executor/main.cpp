@@ -1,15 +1,18 @@
-#include "async_runtime_test.hpp"
+#include "async.hpp"
+#include "async_test_support.hpp"
+
+#include <memory>
 
 using namespace std::chrono_literals;
 
 namespace executor_tests {
 
-uniffi::detail::AsyncExecutor &executor_from_peer();
+uniffi::runtime::AsyncExecutor &executor_from_peer();
 
 namespace {
 
-using uniffi::detail::AsyncExecutor;
-using uniffi::detail::async_executor;
+using uniffi::runtime::AsyncExecutor;
+using uniffi::runtime::async_executor;
 
 // A standalone executor runs tasks in FIFO order and continues after a task throws.
 void test_executor_queue() {

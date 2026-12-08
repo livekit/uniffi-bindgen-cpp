@@ -1,7 +1,24 @@
+#ifndef UNIFFI_CPP_RUNTIME_ASYNC_HPP
+#define UNIFFI_CPP_RUNTIME_ASYNC_HPP
+
+#include <atomic>
+#include <condition_variable>
+#include <cstdint>
+#include <deque>
+#include <exception>
+#include <functional>
+#include <map>
+#include <mutex>
+#include <stdexcept>
+#include <thread>
+#include <utility>
+#include <vector>
+
+namespace uniffi {
+namespace runtime {
+
 // Used for queued tasks and registered cancellation actions.
 using AsyncTask = std::function<void()>;
-
-namespace detail {
 
 // The AsyncExecutor class implements a runtime for async function calls to be implemented by,
 // as C++ has no native async runtime. This class is not intended to be used directly, but
@@ -31,7 +48,7 @@ class AsyncExecutor {
 
     // Register a cancel action and return its ID, or zero if admission is closed.
     // When the poll_on_caller output is true, finish that first poll through run_inline().
-    uint64_t track(AsyncTask cancel, bool *poll_on_caller = nullptr) {
+    std::uint64_t track(AsyncTask cancel, bool *poll_on_caller = nullptr) {
         std::lock_guard<std::mutex> guard(mutex_);
         if (!accepting_.load(std::memory_order_relaxed)) {
             return 0;
@@ -48,7 +65,7 @@ class AsyncExecutor {
     }
 
     // Remove a registration so a waiting shutdown can recheck whether work has drained.
-    void untrack(uint64_t id) noexcept {
+    void untrack(std::uint64_t id) noexcept {
         std::lock_guard<std::mutex> guard(mutex_);
         active_.erase(id);
         if (!accepting()) {
@@ -166,9 +183,9 @@ class AsyncExecutor {
     // Holds tasks in the order the worker will run them.
     std::deque<AsyncTask> tasks_;
     // Maps active operation IDs to shutdown cancellation actions in registration order.
-    std::map<uint64_t, AsyncTask> active_;
+    std::map<std::uint64_t, AsyncTask> active_;
     // Supplies increasing operation IDs across restarts.
-    uint64_t next_id_ = 0;
+    std::uint64_t next_id_ = 0;
     // Lets callers check admission with an atomic read.
     std::atomic<bool> accepting_{true};
     // Closes the task queue and tells the worker to exit.
@@ -205,13 +222,17 @@ inline bool enqueue_async(AsyncTask task) noexcept {
 
 inline bool begin_async_call() { return async_executor().accepting(); }
 
-} // namespace detail
+} // namespace runtime
 
 // Joins the shared worker after waiting for first polls, cancelling calls, and draining cleanup.
 // Stop producers first and call from an application thread before unloading the bindings or Rust.
 // Calling from the worker or inside a caller-thread first poll throws std::logic_error.
-inline void shutdown_async_executor() { detail::async_executor().shutdown(); }
+inline void shutdown_async_executor() { runtime::async_executor().shutdown(); }
 
 // Start the shared worker or reopen admission after shutdown.
 // Calls from the worker or inside a caller-thread first poll return immediately.
-inline void start_async_executor() { detail::async_executor().start(); }
+inline void start_async_executor() { runtime::async_executor().start(); }
+
+} // namespace uniffi
+
+#endif // UNIFFI_CPP_ASYNC_V1_HPP
