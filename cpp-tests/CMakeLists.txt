@@ -59,6 +59,9 @@ function(runtime_test TEST_NAME)
 endfunction()
 
 runtime_test(async_executor_unit tests/async_executor_unit/peer.cpp)
+add_test(NAME async_executor-concurrent-first-access
+    COMMAND async_executor_unit-test concurrent-first-access)
+set_tests_properties(async_executor-concurrent-first-access PROPERTIES TIMEOUT 45)
 runtime_test(async_futures_unit)
 runtime_test(async_exit_from_continuation)
 set_tests_properties(async_exit_from_continuation-test PROPERTIES TIMEOUT 15)

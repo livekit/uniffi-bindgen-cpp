@@ -1,7 +1,10 @@
 #include "../../../bindgen/src/bindings/cpp/runtime/async.hpp"
 #include "async_test_support.hpp"
 
+#include <array>
+#include <atomic>
 #include <memory>
+#include <string_view>
 
 using namespace std::chrono_literals;
 
@@ -14,6 +17,7 @@ namespace {
 using uniffi::runtime::AsyncExecutor;
 using uniffi::runtime::AsyncExecutorOptions;
 using uniffi::runtime::async_executor;
+using uniffi::runtime::async_executor_shutdown;
 
 // A standalone executor runs tasks in FIFO order and continues after a task throws.
 void test_executor_queue() {
@@ -212,6 +216,82 @@ void test_shared_executor_shutdown() {
     }
 }
 
+// Concurrent first callers must all receive the same lazily created executor.
+void test_shared_executor_concurrent_first_access() {
+    std::array<std::future<AsyncExecutor *>, 8> callers;
+    std::atomic<std::size_t> remaining{callers.size()};
+    std::promise<void> ready;
+    auto all_ready = ready.get_future();
+    std::promise<void> start;
+    auto started = start.get_future().share();
+
+    for (auto &caller : callers) {
+        caller = std::async(std::launch::async, [&] {
+            if (--remaining == 0) {
+                ready.set_value();
+            }
+            wait_for_future(started);
+            return &async_executor();
+        });
+    }
+
+    wait_for_future(all_ready);
+    start.set_value();
+    const auto first = wait_for_future(callers.front());
+    for (auto &caller : callers) {
+        if (caller.valid()) {
+            ASSERT_EQ(wait_for_future(caller), first);
+        }
+    }
+    async_executor_shutdown();
+}
+
+// Manual diagnostic. Shutdown can finish while an external caller still holds a reference.
+void test_shared_executor_shutdown_with_borrowed_reference() {
+    std::promise<AsyncExecutor *> acquired;
+    auto borrowed = acquired.get_future();
+    std::promise<void> release;
+    auto released = release.get_future();
+    auto caller = std::async(std::launch::async, [&] {
+        auto &executor = async_executor();
+        acquired.set_value(&executor);
+        wait_for_future(released);
+        // Do not dereference executor after shutdown may have destroyed it.
+    });
+    ASSERT_NE(wait_for_future(borrowed), nullptr);
+
+    std::promise<void> entered;
+    auto shutdown_entered = entered.get_future();
+    auto stopping = std::async(std::launch::async, [&] {
+        entered.set_value();
+        async_executor_shutdown();
+    });
+    wait_for_future(shutdown_entered);
+    const auto while_borrowed = stopping.wait_for(100ms);
+
+    release.set_value();
+    wait_for_future(caller);
+    wait_for_future(stopping);
+    ASSERT_EQ(while_borrowed, std::future_status::timeout);
+}
+
+// Shutdown lets a worker resolve the shared executor again to finish tracked cleanup.
+void test_shared_executor_lookup_during_shutdown() {
+    auto &executor = async_executor();
+    const std::uint64_t active = executor.track([&] {
+        ASSERT_TRUE(executor.enqueue([&] {
+            auto &shared = async_executor();
+            ASSERT_EQ(&shared, &executor);
+            ASSERT_FALSE(shared.accepting());
+            shared.untrack(active);
+        }));
+    });
+    ASSERT_NE(active, 0u);
+
+    auto stopping = std::async(std::launch::async, [] { async_executor_shutdown(); });
+    wait_for_future(stopping);
+}
+
 // Closing waits for caller work and keeps the queue available for cleanup and new first polls.
 void test_shutdown_waits_for_inline_work() {
     AsyncExecutor executor;
@@ -257,8 +337,20 @@ void test_shutdown_waits_for_inline_work() {
 } // namespace
 } // namespace executor_tests
 
-int main() {
+int main(int argc, char **argv) {
     using namespace executor_tests;
+    if (argc == 2) {
+        const std::string_view test = argv[1];
+        if (test == "concurrent-first-access") {
+            test_shared_executor_concurrent_first_access();
+            return 0;
+        }
+        if (test == "shutdown-with-borrowed-reference") {
+            test_shared_executor_shutdown_with_borrowed_reference();
+            return 0;
+        }
+        return 1;
+    }
     test_executor_queue();
     test_executor_shutdown_drains_active_work();
     test_executor_restart();
@@ -268,4 +360,5 @@ int main() {
     test_shutdown_waits_for_inline_work();
     test_shared_executor_access();
     test_shared_executor_shutdown();
+    test_shared_executor_lookup_during_shutdown();
 }

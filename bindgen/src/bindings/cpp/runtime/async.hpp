@@ -157,7 +157,7 @@ class AsyncExecutor {
         {
             std::unique_lock<std::mutex> lock(mutex_);
             drained_.wait(lock, [this] {
-                return active_.empty() && tasks_.empty() && running_ == 0;
+                return active_.empty() && tasks_.empty() && running_task_count_ == 0;
             });
             stopped_ = true;
         }
@@ -166,6 +166,7 @@ class AsyncExecutor {
     }
 
   private:
+    // Join all worker threads and clear the vector.
     void join_workers() {
         for (auto &worker : workers_) {
             worker.join();
@@ -173,6 +174,8 @@ class AsyncExecutor {
         workers_.clear();
     }
 
+    // Entry point for each worker created by start(). Waits for queued tasks, runs them outside
+    // the queue lock, and exits once shutdown stops the executor and the queue is empty.
     void run() noexcept {
         current_worker_ = this;
         std::unique_lock<std::mutex> lock(mutex_);
@@ -187,7 +190,7 @@ class AsyncExecutor {
 
             auto task = std::move(tasks_.front());
             tasks_.pop_front();
-            ++running_;
+            ++running_task_count_;
             lock.unlock();
 
             try {
@@ -198,7 +201,7 @@ class AsyncExecutor {
             // Release captured objects before announcing that the executor has drained.
             task = {};
             lock.lock();
-            --running_;
+            --running_task_count_;
             if (!accepting()) {
                 drained_.notify_all();
             }
@@ -224,7 +227,7 @@ class AsyncExecutor {
     // Closes the task queue and tells the workers to exit.
     bool stopped_ = true;
     // Counts tasks still running or releasing captures.
-    std::size_t running_ = 0;
+    std::size_t running_task_count_ = 0;
     // Defers new first polls to the queue while shutdown waits for caller-thread polls.
     std::atomic<bool> closing_{false};
     // Counts first polls assigned to callers by track() until run_inline() finishes them.
@@ -240,13 +243,15 @@ class AsyncExecutor {
 };
 
 namespace detail {
+// Protects access to the shared executor pointer.
+inline std::mutex executor_mutex;
+// Manage the shared executor through async_executor() and async_executor_shutdown().
 inline AsyncExecutor *executor = nullptr;
 }
 
-// Access and/or initialize the executor singleton instance.
-// First successful call: sets its options if argument is present
-// Subsequent calls: can access the configured instance without options argument
+// Get the shared executor. The first successful caller sets its options.
 inline AsyncExecutor &async_executor(AsyncExecutorOptions options = {}) {
+    std::lock_guard<std::mutex> lock(detail::executor_mutex);
     // Explicit shutdown avoids running callbacks or joining during static destruction.
     if (!detail::executor) {
         detail::executor = new AsyncExecutor(options);
@@ -254,20 +259,22 @@ inline AsyncExecutor &async_executor(AsyncExecutorOptions options = {}) {
     return *detail::executor;
 }
 
-// Shuts down and cleansup the executor singleton instance.
-// Drains pending work, joins the workers, and destroys the shared executor.
-// Stop other callers and ensure they are done using the executor before shutdown.
+// Shuts down and cleans up the executor singleton instance.
+// Serialize shutdown calls and wait for external callers to finish using the executor first.
 // Subsequent shutdown calls do nothing until the next access creates a fresh executor.
 inline void async_executor_shutdown() {
-    if (detail::executor) {
-        detail::executor->shutdown();
-        delete(detail::executor);
-        detail::executor = nullptr;
+    std::unique_lock<std::mutex> lock(detail::executor_mutex);
+    auto *executor = detail::executor;
+    if (executor) {
+        // Tracked cleanup can call async_executor() while shutdown drains it.
+        lock.unlock();
+        executor->shutdown();
+        lock.lock();
+        delete std::exchange(detail::executor, nullptr);
     }
 }
 
 } // namespace runtime
-
 } // namespace uniffi
 
 #endif // UNIFFI_CPP_RUNTIME_ASYNC_HPP
