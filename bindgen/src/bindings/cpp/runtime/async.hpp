@@ -6,7 +6,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
-#include <exception>
 #include <functional>
 #include <map>
 #include <mutex>
@@ -240,34 +239,34 @@ class AsyncExecutor {
     std::vector<std::thread> workers_;
 };
 
-// Get the shared executor, starting its workers on first use.
-inline AsyncExecutor &async_executor() {
-    // Explicit shutdown avoids running callbacks or joining during static destruction.
-    static auto *const executor = new AsyncExecutor();
-    return *executor;
+namespace detail {
+inline AsyncExecutor *executor = nullptr;
 }
 
-inline bool enqueue_async(AsyncTask task) noexcept {
-    try {
-        return async_executor().enqueue(std::move(task));
-    } catch (...) {
-        // Startup or queueing exceptions are fatal here, where a task may be needed for cleanup.
-        std::terminate();
+// Access and/or initialize the executor singleton instance.
+// First successful call: sets its options if argument is present
+// Subsequent calls: can access the configured instance without options argument
+inline AsyncExecutor &async_executor(AsyncExecutorOptions options = {}) {
+    // Explicit shutdown avoids running callbacks or joining during static destruction.
+    if (!detail::executor) {
+        detail::executor = new AsyncExecutor(options);
+    }
+    return *detail::executor;
+}
+
+// Shuts down and cleansup the executor singleton instance.
+// Drains pending work, joins the workers, and destroys the shared executor.
+// Stop other callers and ensure they are done using the executor before shutdown.
+// Subsequent shutdown calls do nothing until the next access creates a fresh executor.
+inline void async_executor_shutdown() {
+    if (detail::executor) {
+        detail::executor->shutdown();
+        delete(detail::executor);
+        detail::executor = nullptr;
     }
 }
 
-inline bool begin_async_call() { return async_executor().accepting(); }
-
 } // namespace runtime
-
-// Joins the shared workers after waiting for first polls, cancelling calls, and draining cleanup.
-// Stop producers first and call from an application thread before unloading the bindings or Rust.
-// Calling from one of its workers or inside its inline first poll throws std::logic_error.
-inline void shutdown_async_executor() { runtime::async_executor().shutdown(); }
-
-// Start the shared executor or reopen admission after shutdown.
-// Calls from one of its workers or inside its inline first poll return immediately.
-inline void start_async_executor() { runtime::async_executor().start(); }
 
 } // namespace uniffi
 

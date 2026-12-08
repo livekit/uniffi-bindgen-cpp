@@ -161,11 +161,55 @@ void test_shared_executor() {
         ran.set_value();
     }));
     wait_for_future(task);
-    uniffi::shutdown_async_executor();
+    executor.shutdown();
     ASSERT_FALSE(executor.accepting());
-    uniffi::start_async_executor();
+    executor.start();
     ASSERT_TRUE(executor.accepting());
-    uniffi::shutdown_async_executor();
+    executor.shutdown();
+}
+
+// The accessor starts the singleton on first submission and shutdown drains the task.
+void test_shared_executor_access() {
+    // Ensure no other state from past tests
+    using uniffi::runtime::async_executor_shutdown;
+    async_executor_shutdown();
+
+    // Lazy init
+    bool ran = false;
+    ASSERT_TRUE(async_executor().enqueue([&] {
+        ASSERT_TRUE(async_executor().is_worker());
+        ran = true;
+    }));
+    async_executor_shutdown();
+    ASSERT_TRUE(ran);
+
+    // Init with options then normal access call
+    AsyncExecutorOptions options;
+    options.worker_threads = 4;
+
+    ran = false;
+    ASSERT_TRUE(async_executor().enqueue([&] {
+        ASSERT_TRUE(async_executor().is_worker());
+        ran = true;
+    }));
+    async_executor_shutdown();
+    ASSERT_TRUE(ran);
+}
+
+// Shutdown clears the shared owner so it can be called twice and followed by a fresh startup.
+void test_shared_executor_shutdown() {
+    using uniffi::runtime::async_executor_shutdown;
+
+    for (const std::size_t threads : {1u, 2u}) {
+        auto &shared = async_executor(AsyncExecutorOptions{threads});
+        shared.start();
+        ASSERT_TRUE(shared.accepting());
+        async_executor_shutdown();
+
+        // Check the owner before making another call that would use it.
+        ASSERT_EQ(uniffi::runtime::detail::executor, nullptr);
+        async_executor_shutdown();
+    }
 }
 
 // Closing waits for caller work and keeps the queue available for cleanup and new first polls.
@@ -222,4 +266,6 @@ int main() {
     test_executor_two_workers();
     test_shared_executor();
     test_shutdown_waits_for_inline_work();
+    test_shared_executor_access();
+    test_shared_executor_shutdown();
 }
