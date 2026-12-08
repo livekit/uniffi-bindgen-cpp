@@ -3,6 +3,7 @@
 
 #include <atomic>
 #include <condition_variable>
+#include <cstddef>
 #include <cstdint>
 #include <deque>
 #include <exception>
@@ -20,17 +21,28 @@ namespace runtime {
 // Used for queued tasks and registered cancellation actions.
 using AsyncTask = std::function<void()>;
 
+// Control options for the executor.
+struct AsyncExecutorOptions {
+    // Number of worker threads. Must be greater than zero.
+    std::size_t worker_threads = 1;
+};
+
 // The AsyncExecutor class implements a runtime for async function calls to be implemented by,
 // as C++ has no native async runtime. This class is not intended to be used directly, but
 // instead via a singleton that bindgen generated code can access easily and manages global
 // state of the runtime.
 class AsyncExecutor {
   public:
-    AsyncExecutor() : worker_([this] { run(); }) {}
+    explicit AsyncExecutor(AsyncExecutorOptions options = {}) : options_(options) {
+        if (options_.worker_threads == 0) {
+            throw std::invalid_argument("UniFFI executor needs at least one worker");
+        }
+        start();
+    }
     AsyncExecutor(const AsyncExecutor &) = delete;
     AsyncExecutor &operator=(const AsyncExecutor &) = delete;
 
-    // Destroy a directly owned executor on an application thread so it can join its worker.
+    // Destroy a directly owned executor on an application thread so it can join its workers.
     ~AsyncExecutor() { shutdown(); }
 
     // Queue a task, including cleanup after admission closes. Returns false once stopped.
@@ -76,7 +88,7 @@ class AsyncExecutor {
     // Admission stays open while shutdown waits for caller-thread first polls.
     bool accepting() const noexcept { return accepting_.load(std::memory_order_acquire); }
 
-    // Identifies the worker for blocking wait and lifecycle checks.
+    // Identifies this executor's workers for blocking wait and lifecycle checks.
     bool is_worker() const noexcept { return current_worker_ == this; }
 
     // Run the first poll counted by track() and release its count so shutdown can proceed.
@@ -92,23 +104,33 @@ class AsyncExecutor {
         }
     }
 
-    // Restart the worker and reopen admission after a completed shutdown.
+    // Start the workers and open admission. Repeated calls while running are no-ops.
     void start() {
         if (is_worker() || current_inline_ == this) {
             // Shutdown may be waiting for this call to finish.
             return;
         }
         std::lock_guard<std::mutex> shutdown_guard(shutdown_mutex_);
-        std::lock_guard<std::mutex> guard(mutex_);
+        std::unique_lock<std::mutex> lock(mutex_);
         if (stopped_) {
-            worker_ = std::thread([this] { run(); });
+            workers_.reserve(options_.worker_threads);
+            try {
+                for (std::size_t i = 0; i < options_.worker_threads; ++i) {
+                    workers_.emplace_back([this] { run(); });
+                }
+            } catch (...) {
+                // Workers started so far see stopped_ and exit once they acquire mutex_.
+                lock.unlock();
+                join_workers();
+                throw;
+            }
             stopped_ = false;
             accepting_.store(true, std::memory_order_release);
         }
     }
 
     // Wait for caller-thread first polls, then close admission, cancel and drain work, and join.
-    // New calls queue their first poll on the worker during the initial wait.
+    // New calls queue their first poll during the initial wait.
     void shutdown() {
         if (is_worker() || current_inline_ == this) {
             throw std::logic_error("UniFFI executor cannot shut down from its own callback");
@@ -135,37 +157,49 @@ class AsyncExecutor {
         }
         {
             std::unique_lock<std::mutex> lock(mutex_);
-            drained_.wait(lock, [this] { return active_.empty() && tasks_.empty() && !running_; });
+            drained_.wait(lock, [this] {
+                return active_.empty() && tasks_.empty() && running_ == 0;
+            });
             stopped_ = true;
         }
         ready_.notify_all();
-        worker_.join();
+        join_workers();
     }
 
   private:
+    void join_workers() {
+        for (auto &worker : workers_) {
+            worker.join();
+        }
+        workers_.clear();
+    }
+
     void run() noexcept {
         current_worker_ = this;
         std::unique_lock<std::mutex> lock(mutex_);
         for (;;) {
             ready_.wait(lock, [this] { return !tasks_.empty() || stopped_; });
+
+            // An empty queue after the wait means stopped_ is set.
             if (tasks_.empty()) {
                 current_worker_ = nullptr;
                 return;
             }
+
             auto task = std::move(tasks_.front());
             tasks_.pop_front();
-            running_ = true;
+            ++running_;
             lock.unlock();
 
             try {
                 task();
             } catch (...) {
-                // User continuations cannot throw across the executor boundary.
+                // Keep the worker running if a queued task throws.
             }
             // Release captured objects before announcing that the executor has drained.
             task = {};
             lock.lock();
-            running_ = false;
+            --running_;
             if (!accepting()) {
                 drained_.notify_all();
             }
@@ -174,37 +208,39 @@ class AsyncExecutor {
 
     // Protects the queue, active operations, and worker flags.
     mutable std::mutex mutex_;
-    // Serializes start and shutdown through the worker join.
+    // Serializes start and shutdown until all workers being stopped have joined.
     std::mutex shutdown_mutex_;
-    // Wakes the worker when a task is queued or shutdown signals it to exit.
+    // Wakes one worker for a queued task and all workers when the queue closes.
     std::condition_variable ready_;
     // Wakes shutdown to recheck its first-poll and drain conditions.
     std::condition_variable drained_;
-    // Holds tasks in the order the worker will run them.
+    // Holds tasks in FIFO dequeue order. Tasks can overlap when multiple workers run.
     std::deque<AsyncTask> tasks_;
     // Maps active operation IDs to shutdown cancellation actions in registration order.
     std::map<std::uint64_t, AsyncTask> active_;
     // Supplies increasing operation IDs across restarts.
     std::uint64_t next_id_ = 0;
     // Lets callers check admission with an atomic read.
-    std::atomic<bool> accepting_{true};
-    // Closes the task queue and tells the worker to exit.
-    bool stopped_ = false;
-    // Keeps shutdown waiting while a worker task runs and releases its captures.
-    bool running_ = false;
-    // Defers new first polls to the worker while shutdown waits for caller-thread polls.
+    std::atomic<bool> accepting_{false};
+    // Closes the task queue and tells the workers to exit.
+    bool stopped_ = true;
+    // Counts tasks still running or releasing captures.
+    std::size_t running_ = 0;
+    // Defers new first polls to the queue while shutdown waits for caller-thread polls.
     std::atomic<bool> closing_{false};
     // Counts first polls assigned to callers by track() until run_inline() finishes them.
     std::atomic<unsigned> inline_polls_{0};
-    // Identifies the executor that owns the current worker thread.
+    // Points to the calling thread's executor when running on one of its workers.
     inline static thread_local const AsyncExecutor *current_worker_ = nullptr;
-    // Identifies the executor running an inline first poll for reentrancy checks.
+    // Points to the executor whose inline first poll is running on the calling thread.
     inline static thread_local const AsyncExecutor *current_inline_ = nullptr;
-    // Runs queued work and is joined by shutdown().
-    std::thread worker_;
+    // Keeps the configured worker count across restarts.
+    const AsyncExecutorOptions options_;
+    // Holds worker threads until shutdown or partial startup failure joins them.
+    std::vector<std::thread> workers_;
 };
 
-// Get the shared executor, creating its worker on first use.
+// Get the shared executor, starting its workers on first use.
 inline AsyncExecutor &async_executor() {
     // Explicit shutdown avoids running callbacks or joining during static destruction.
     static auto *const executor = new AsyncExecutor();
@@ -215,7 +251,7 @@ inline bool enqueue_async(AsyncTask task) noexcept {
     try {
         return async_executor().enqueue(std::move(task));
     } catch (...) {
-        // An accepted operation must retain a deferred cleanup path even under allocation failure.
+        // Startup or queueing exceptions are fatal here, where a task may be needed for cleanup.
         std::terminate();
     }
 }
@@ -224,15 +260,15 @@ inline bool begin_async_call() { return async_executor().accepting(); }
 
 } // namespace runtime
 
-// Joins the shared worker after waiting for first polls, cancelling calls, and draining cleanup.
+// Joins the shared workers after waiting for first polls, cancelling calls, and draining cleanup.
 // Stop producers first and call from an application thread before unloading the bindings or Rust.
-// Calling from the worker or inside a caller-thread first poll throws std::logic_error.
+// Calling from one of its workers or inside its inline first poll throws std::logic_error.
 inline void shutdown_async_executor() { runtime::async_executor().shutdown(); }
 
-// Start the shared worker or reopen admission after shutdown.
-// Calls from the worker or inside a caller-thread first poll return immediately.
+// Start the shared executor or reopen admission after shutdown.
+// Calls from one of its workers or inside its inline first poll return immediately.
 inline void start_async_executor() { runtime::async_executor().start(); }
 
 } // namespace uniffi
 
-#endif // UNIFFI_CPP_ASYNC_V1_HPP
+#endif // UNIFFI_CPP_RUNTIME_ASYNC_HPP

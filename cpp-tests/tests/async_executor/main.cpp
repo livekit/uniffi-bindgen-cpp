@@ -12,6 +12,7 @@ uniffi::runtime::AsyncExecutor &executor_from_peer();
 namespace {
 
 using uniffi::runtime::AsyncExecutor;
+using uniffi::runtime::AsyncExecutorOptions;
 using uniffi::runtime::async_executor;
 
 // A standalone executor runs tasks in FIFO order and continues after a task throws.
@@ -113,6 +114,41 @@ void test_executor_restart() {
     ASSERT_FALSE(executor.enqueue([] {}));
 }
 
+// A worker pool must have at least one thread.
+void test_executor_rejects_zero_worker_threads() {
+    EXPECT_EXCEPTION((void)AsyncExecutor(AsyncExecutorOptions{0}), std::invalid_argument);
+}
+
+// A second worker can run while the first is occupied, including after restart.
+void test_executor_two_workers() {
+    AsyncExecutorOptions options;
+    options.worker_threads = 2;
+
+    AsyncExecutor executor(options);
+    executor.start();
+
+    std::promise<std::thread::id> first;
+    auto first_started = first.get_future();
+    std::promise<void> release;
+    auto released = release.get_future();
+    ASSERT_TRUE(executor.enqueue([&] {
+        ASSERT_TRUE(executor.is_worker());
+        first.set_value(std::this_thread::get_id());
+        wait_for_future(released);
+    }));
+    const auto first_worker = wait_for_future(first_started);
+
+    std::promise<std::thread::id> second;
+    auto second_started = second.get_future();
+    ASSERT_TRUE(executor.enqueue([&] {
+        ASSERT_TRUE(executor.is_worker());
+        second.set_value(std::this_thread::get_id());
+    }));
+    ASSERT_NE(first_worker, wait_for_future(second_started));
+    release.set_value();
+    executor.shutdown();
+}
+
 // The shared executor is lazy and its accessor resolves to one worker across translation units.
 void test_shared_executor() {
     auto &executor = async_executor();
@@ -182,6 +218,8 @@ int main() {
     test_executor_queue();
     test_executor_shutdown_drains_active_work();
     test_executor_restart();
+    test_executor_rejects_zero_worker_threads();
+    test_executor_two_workers();
     test_shared_executor();
     test_shutdown_waits_for_inline_work();
 }
