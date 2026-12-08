@@ -43,10 +43,11 @@ if (VALGRIND)
 endif()
 endmacro(memcheck_test)
 
-# Compile the runtime header directly for tests that need no generated bindings.
+# Compile the runtime template directly for tests that need no generated bindings.
 function(runtime_test TEST_NAME)
     add_executable(${TEST_NAME}-test tests/${TEST_NAME}/main.cpp ${ARGN})
     target_include_directories(${TEST_NAME}-test PRIVATE include
+        ../bindgen/src/bindings/cpp/templates
         ../bindgen/src/bindings/cpp/runtime)
     target_link_libraries(${TEST_NAME}-test PRIVATE Threads::Threads)
     add_test(NAME ${TEST_NAME}-test COMMAND ${TEST_NAME}-test)
@@ -57,10 +58,16 @@ function(runtime_test TEST_NAME)
     endif()
 endfunction()
 
-runtime_test(async_executor tests/async_executor/peer.cpp)
+runtime_test(async_executor_unit tests/async_executor_unit/peer.cpp)
 add_test(NAME async_executor-concurrent-first-access
-    COMMAND async_executor-test concurrent-first-access)
+    COMMAND async_executor_unit-test concurrent-first-access)
 set_tests_properties(async_executor-concurrent-first-access PROPERTIES TIMEOUT 45)
+runtime_test(async_futures_unit)
+runtime_test(async_exit_from_continuation)
+set_tests_properties(async_exit_from_continuation-test PROPERTIES TIMEOUT 15)
+if(VALGRIND)
+    set_tests_properties(async_exit_from_continuation-test-test-memcheck PROPERTIES TIMEOUT 30)
+endif()
 
 # Add a bindings test case
 macro(test_case TEST_NAME)
