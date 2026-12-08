@@ -271,7 +271,7 @@ method or when conversion to the declared error type fails. [Result handling][ru
 [rust-foreign-return]: https://github.com/mozilla/uniffi-rs/blob/05b45b110f652d58d94c653992aeb3adc3a094f4/uniffi_core/src/ffi_converter_traits.rs#L357-L395
 [rust-foreign-result]: https://github.com/mozilla/uniffi-rs/blob/05b45b110f652d58d94c653992aeb3adc3a094f4/uniffi_core/src/ffi_converter_impls.rs#L516-L540
 [rust-callback-conversion]: https://github.com/mozilla/uniffi-rs/blob/05b45b110f652d58d94c653992aeb3adc3a094f4/uniffi_core/src/ffi/callbackinterface.rs#L150-L210
-[executor]: ../bindgen/src/bindings/cpp/runtime/async.hpp#L33-L255
+[executor]: ../bindgen/src/bindings/cpp/runtime/async.hpp#L33-L260
 [drive]: ../bindgen/src/bindings/cpp/templates/async.cpp#L236-L322
 [future]: ../bindgen/src/bindings/cpp/templates/async.hpp#L287-L376
 [cancel-handle]: ../bindgen/src/bindings/cpp/templates/async.hpp#L223-L241
@@ -297,5 +297,5 @@ method or when conversion to the declared error type fails. [Result handling][ru
 [callback-results]: ../bindgen/src/bindings/cpp/templates/callback_iface_tmpl.cpp#L24-L140
 [foreign-state]: ../bindgen/src/bindings/cpp/templates/async.cpp#L7-L102
 [foreign-drop]: ../bindgen/src/bindings/cpp/templates/async.cpp#L70-L113
-[shutdown]: ../bindgen/src/bindings/cpp/runtime/async.hpp#L131-L167
+[shutdown]: ../bindgen/src/bindings/cpp/runtime/async.hpp#L262-L275
 [registration]: ../bindgen/src/bindings/cpp/templates/async.hpp#L121-L131
