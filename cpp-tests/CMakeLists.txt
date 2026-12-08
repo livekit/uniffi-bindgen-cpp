@@ -58,6 +58,9 @@ function(runtime_test TEST_NAME)
 endfunction()
 
 runtime_test(async_executor tests/async_executor/peer.cpp)
+add_test(NAME async_executor-concurrent-first-access
+    COMMAND async_executor-test concurrent-first-access)
+set_tests_properties(async_executor-concurrent-first-access PROPERTIES TIMEOUT 45)
 
 # Add a bindings test case
 macro(test_case TEST_NAME)
