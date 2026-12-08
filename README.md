@@ -47,11 +47,80 @@ Keep the `runtime` directory alongside the generated headers that include it.
 To integrate the bindings into your projects, simply add the generated bindings files to your project.
 C++17 or newer is required to compile the bindings.
 
-# Unsupported features
+# Async functions
 
-The following uniffi features are unsupported.
+UniFFI expects the foreign bindings to provide the scheduler for Rust futures. C++17 provides
+futures for waiting on results, so the generated bindings supply scheduling through `AsyncExecutor`.
+See [why C++ needs an executor](docs/ASYNC_RUNTIME.md#overview).
 
-* Async functions
+Rust async functions, constructors, and methods return a move-only `uniffi::Future<T>`.
+The future supports `get()`, `wait()`, `wait_for()`, `cancel()`, and a consuming `then()` operation.
+Destroying an incomplete future requests cancellation. Cancellation races are resolved by the
+`RustCallStatus` returned by UniFFI completion, so a result that won the race is not discarded.
+Keep the `FutureContinuation` returned by `then()` alive until the callback runs. Destroying it
+requests cancellation. Access each `Future` or `FutureContinuation` from one thread at a time.
+For cross-thread cancellation, take a copyable `FutureCancelHandle` with `future.cancel_handle()`
+before calling `get()` or `then()`. The handle's `cancel()` can run while `get()` is blocked, and
+has no effect after completion.
+
+One shared control executor drives all generated components linked into the same C++ library or
+executable. It starts one worker by default. Pending calls keep their own state.
+Rust's waker schedules work only when a future can make progress; there is no polling timer or
+blocking waiter per future. Each future's poll/cancel/complete/free operations are serialized.
+The first poll normally blocks the caller until Rust yields or completes, including any
+synchronous C++ callbacks it invokes, while the worker delivers `then()` continuations and starts
+async C++ callbacks.
+
+Continuations use that same executor:
+
+```cpp
+auto subscription = std::move(service.fetch()).then([](uniffi::FutureResult<Response> result) {
+    try {
+        consume(std::move(result).get());
+    } catch (const std::exception &error) {
+        report(error);
+    }
+});
+```
+
+Keep continuations and foreign callback startup/cancellation actions short and nonblocking. Delegate
+blocking application work to an existing application worker pool or async I/O service. Waiting on an
+incomplete generated future from the control executor throws `std::logic_error` instead of deadlocking.
+
+Call `uniffi::runtime::async_executor()` during startup before launching concurrent producers.
+Pass `AsyncExecutorOptions` on that first call to choose the worker count. At shutdown, stop
+producers and call `uniffi::runtime::async_executor_shutdown()` from an application thread before
+unloading the bindings or Rust library. It waits for caller-thread first polls, cancels and drains
+outstanding work, joins the workers, and frees the shared executor. The next accessor call creates
+a fresh executor. A blocked first poll or callback can delay shutdown.
+
+Async callback-interface methods return `uniffi::ForeignFuture<T>` from their C++ implementation.
+The start function arranges application work, invokes exactly one supplied completion callback, and
+returns a cancellation action:
+
+```cpp
+uniffi::ForeignFuture<Response> fetch(Request request) override {
+    return uniffi::ForeignFuture<Response>(
+        [request = std::move(request)](auto success, auto failure) {
+            return http_pool.start(std::move(request), std::move(success), std::move(failure));
+        }
+    );
+}
+```
+
+Callback startup, cancellation, result delivery and continuations use the shared control executor.
+The C++ implementation can invoke the supplied success or failure callback from any thread. While
+the executor is running, the bridge queues delivery to Rust.
+The generated bridge arbitrates success, failure, and Rust-side drop exactly once. A dropped Rust
+future invokes the returned cancellation action and closes the UniFFI completion channel.
+
+When shutdown cancels or rejects a C++ callback that a Rust-owned task is still awaiting, UniFFI
+treats the result as an unexpected callback error. A trait method returning `Result<T, E>` can
+receive it as `Err` if `E` implements `From<uniffi::UnexpectedUniFFICallbackError>`. UniFFI panics
+when the conversion is unavailable.
+
+See the [async runtime design](docs/ASYNC_RUNTIME.md#rust-owned-tasks-during-shutdown) for callback
+shutdown, handle ownership, and scheduling.
 
 # Configuration options
 
