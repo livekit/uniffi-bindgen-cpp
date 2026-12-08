@@ -35,6 +35,10 @@ namespace uniffi {
 }
 #endif
 
+{%- if ci.has_async_fns() %}
+#include "runtime/async.hpp"
+{%- endif %}
+
 {%- import "macros.cpp" as macros %}
 {% call macros::docstring_value(ci.namespace_docstring(), 0) %}
 namespace {{ namespace }} {

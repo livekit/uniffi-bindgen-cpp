@@ -1,15 +1,19 @@
-#include "async_runtime_test.hpp"
+#include "../../../bindgen/src/bindings/cpp/runtime/async.hpp"
+#include "async_test_support.hpp"
+
+#include <memory>
 
 using namespace std::chrono_literals;
 
 namespace executor_tests {
 
-uniffi::detail::AsyncExecutor &executor_from_peer();
+uniffi::runtime::AsyncExecutor &executor_from_peer();
 
 namespace {
 
-using uniffi::detail::AsyncExecutor;
-using uniffi::detail::async_executor;
+using uniffi::runtime::AsyncExecutor;
+using uniffi::runtime::AsyncExecutorOptions;
+using uniffi::runtime::async_executor;
 
 // A standalone executor runs tasks in FIFO order and continues after a task throws.
 void test_executor_queue() {
@@ -110,6 +114,41 @@ void test_executor_restart() {
     ASSERT_FALSE(executor.enqueue([] {}));
 }
 
+// A worker pool must have at least one thread.
+void test_executor_rejects_zero_worker_threads() {
+    EXPECT_EXCEPTION((void)AsyncExecutor(AsyncExecutorOptions{0}), std::invalid_argument);
+}
+
+// A second worker can run while the first is occupied, including after restart.
+void test_executor_two_workers() {
+    AsyncExecutorOptions options;
+    options.worker_threads = 2;
+
+    AsyncExecutor executor(options);
+    executor.start();
+
+    std::promise<std::thread::id> first;
+    auto first_started = first.get_future();
+    std::promise<void> release;
+    auto released = release.get_future();
+    ASSERT_TRUE(executor.enqueue([&] {
+        ASSERT_TRUE(executor.is_worker());
+        first.set_value(std::this_thread::get_id());
+        wait_for_future(released);
+    }));
+    const auto first_worker = wait_for_future(first_started);
+
+    std::promise<std::thread::id> second;
+    auto second_started = second.get_future();
+    ASSERT_TRUE(executor.enqueue([&] {
+        ASSERT_TRUE(executor.is_worker());
+        second.set_value(std::this_thread::get_id());
+    }));
+    ASSERT_NE(first_worker, wait_for_future(second_started));
+    release.set_value();
+    executor.shutdown();
+}
+
 // The shared executor is lazy and its accessor resolves to one worker across translation units.
 void test_shared_executor() {
     auto &executor = async_executor();
@@ -122,11 +161,55 @@ void test_shared_executor() {
         ran.set_value();
     }));
     wait_for_future(task);
-    uniffi::shutdown_async_executor();
+    executor.shutdown();
     ASSERT_FALSE(executor.accepting());
-    uniffi::start_async_executor();
+    executor.start();
     ASSERT_TRUE(executor.accepting());
-    uniffi::shutdown_async_executor();
+    executor.shutdown();
+}
+
+// The accessor starts the singleton on first submission and shutdown drains the task.
+void test_shared_executor_access() {
+    // Ensure no other state from past tests
+    using uniffi::runtime::async_executor_shutdown;
+    async_executor_shutdown();
+
+    // Lazy init
+    bool ran = false;
+    ASSERT_TRUE(async_executor().enqueue([&] {
+        ASSERT_TRUE(async_executor().is_worker());
+        ran = true;
+    }));
+    async_executor_shutdown();
+    ASSERT_TRUE(ran);
+
+    // Init with options then normal access call
+    AsyncExecutorOptions options;
+    options.worker_threads = 4;
+
+    ran = false;
+    ASSERT_TRUE(async_executor().enqueue([&] {
+        ASSERT_TRUE(async_executor().is_worker());
+        ran = true;
+    }));
+    async_executor_shutdown();
+    ASSERT_TRUE(ran);
+}
+
+// Shutdown clears the shared owner so it can be called twice and followed by a fresh startup.
+void test_shared_executor_shutdown() {
+    using uniffi::runtime::async_executor_shutdown;
+
+    for (const std::size_t threads : {1u, 2u}) {
+        auto &shared = async_executor(AsyncExecutorOptions{threads});
+        shared.start();
+        ASSERT_TRUE(shared.accepting());
+        async_executor_shutdown();
+
+        // Check the owner before making another call that would use it.
+        ASSERT_EQ(uniffi::runtime::detail::executor, nullptr);
+        async_executor_shutdown();
+    }
 }
 
 // Closing waits for caller work and keeps the queue available for cleanup and new first polls.
@@ -179,6 +262,10 @@ int main() {
     test_executor_queue();
     test_executor_shutdown_drains_active_work();
     test_executor_restart();
+    test_executor_rejects_zero_worker_threads();
+    test_executor_two_workers();
     test_shared_executor();
     test_shutdown_waits_for_inline_work();
+    test_shared_executor_access();
+    test_shared_executor_shutdown();
 }

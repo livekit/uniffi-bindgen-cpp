@@ -9,7 +9,7 @@ using uniffi::AsyncCancelledError;
 using uniffi::Future;
 using uniffi::FutureResult;
 using uniffi::detail::FutureCompletionState;
-using uniffi::detail::async_executor;
+using uniffi::runtime::async_executor;
 
 // Waits retain a result until get() consumes it, including void and error results.
 void test_result_and_waits() {
@@ -127,5 +127,5 @@ int main() {
     test_worker_wait_rejected();
     test_move_ownership();
     test_detach_and_cancel_handle();
-    uniffi::shutdown_async_executor();
+    uniffi::runtime::async_executor().shutdown();
 }
