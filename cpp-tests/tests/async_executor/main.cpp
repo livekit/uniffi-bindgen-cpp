@@ -6,8 +6,8 @@ namespace executor_tests {
 namespace {
 
 using namespace std::chrono_literals;
-using uniffi::detail::AsyncExecutor;
-using uniffi::detail::async_executor;
+using uniffi::runtime::AsyncExecutor;
+using uniffi::runtime::async_executor;
 
 void wait_for_queued_work(AsyncExecutor &executor) {
     auto reached = std::make_shared<std::promise<void>>();
@@ -209,10 +209,10 @@ void test_singleton_shutdown() {
     EXPECT_EXCEPTION(wait_for_future(stream->next()), uniffi::AsyncExecutorError);
     stream.reset();
     ASSERT_EQ(async_calls::sample_stream_count(), 0u);
-    uniffi::shutdown_async_executor();
-    uniffi::start_async_executor();
+    uniffi::runtime::async_executor().shutdown();
+    uniffi::runtime::async_executor().start();
     ASSERT_NE(wait_for_future(async_calls::SampleStream::open()), nullptr);
-    uniffi::shutdown_async_executor();
+    uniffi::runtime::async_executor().shutdown();
 }
 
 } // namespace

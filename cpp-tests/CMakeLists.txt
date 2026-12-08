@@ -47,7 +47,8 @@ endmacro(memcheck_test)
 function(runtime_test TEST_NAME)
     add_executable(${TEST_NAME}-test tests/${TEST_NAME}/main.cpp ${ARGN})
     target_include_directories(${TEST_NAME}-test PRIVATE include
-        ../bindgen/src/bindings/cpp/templates)
+        ../bindgen/src/bindings/cpp/templates
+        ../bindgen/src/bindings/cpp/runtime)
     target_link_libraries(${TEST_NAME}-test PRIVATE Threads::Threads)
     add_test(NAME ${TEST_NAME}-test COMMAND ${TEST_NAME}-test)
     set_tests_properties(${TEST_NAME}-test PROPERTIES TIMEOUT 45)

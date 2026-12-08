@@ -15,9 +15,9 @@
 #include <stdexcept>
 #include <utility>
 
-// Use the same runtime fragment and namespace as a generated binding header.
+#include "../../bindgen/src/bindings/cpp/runtime/async.hpp"
+
+// Use the same future fragment as a generated binding header.
 namespace uniffi {
-inline namespace cpp_async_v1 {
 #include "async.hpp"
-}
 }

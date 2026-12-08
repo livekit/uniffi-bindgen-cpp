@@ -46,12 +46,11 @@ namespace uniffi {
 #endif
 
 {%- if ci.has_async_fns() %}
+#include "runtime/async.hpp"
 #ifndef UNIFFI_CPP_ASYNC_FUTURE_V1
 #define UNIFFI_CPP_ASYNC_FUTURE_V1
 namespace uniffi {
-inline namespace cpp_async_v1 {
 {% include "async.hpp" %}
-}
 }
 #endif
 {%- endif %}

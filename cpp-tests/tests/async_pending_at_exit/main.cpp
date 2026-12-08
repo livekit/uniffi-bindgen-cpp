@@ -19,7 +19,7 @@ int main() {
 
     auto barrier = std::make_shared<std::promise<void>>();
     auto polled = barrier->get_future();
-    if (!uniffi::detail::async_executor().enqueue([barrier] { barrier->set_value(); })) {
+    if (!uniffi::runtime::async_executor().enqueue([barrier] { barrier->set_value(); })) {
         return EXIT_FAILURE;
     }
     polled.get();

@@ -100,7 +100,7 @@ class RustFutureProbe {
     PollCallback wait_for_pending_poll() { return wait_for_future(parked_.get_future()); }
 
     void wake_from_caller(PollCallback callback) {
-        ASSERT_FALSE(uniffi::detail::async_executor().is_worker());
+        ASSERT_FALSE(uniffi::runtime::async_executor().is_worker());
         wake_sent_ = true;
         callback.notify(wake);
     }
@@ -137,7 +137,7 @@ class RustFutureProbe {
         if (on_caller) {
             ASSERT_EQ(std::this_thread::get_id(), caller_);
         } else {
-            ASSERT_TRUE(uniffi::detail::async_executor().is_worker());
+            ASSERT_TRUE(uniffi::runtime::async_executor().is_worker());
         }
         // Even an inline Rust notification must return before the next FFI operation.
         ASSERT_FALSE(in_poll_);
@@ -156,7 +156,7 @@ class RustFutureProbe {
 
         in_poll_ = true;
         if (next_reply_ == 0) {
-            EXPECT_EXCEPTION(uniffi::shutdown_async_executor(), std::logic_error);
+            EXPECT_EXCEPTION(uniffi::runtime::async_executor().shutdown(), std::logic_error);
         }
         switch (replies_[next_reply_++]) {
         case PollReply::Park:
@@ -195,7 +195,7 @@ class RustFutureProbe {
 // A ready first poll completes on the caller even while the worker is paused.
 void test_first_poll_runs_on_caller() {
     PausedTask worker;
-    ASSERT_TRUE(uniffi::detail::async_executor().enqueue([&] { worker.pause(); }));
+    ASSERT_TRUE(uniffi::runtime::async_executor().enqueue([&] { worker.pause(); }));
     worker.wait_until_paused();
 
     RustFutureProbe immediate{PollReply::Ready};
@@ -227,7 +227,7 @@ void test_pending_to_ready() {
 
 // A future that wakes itself repeatedly yields the worker to other queued tasks.
 void test_rapid_wakes_yield() {
-    auto &executor = uniffi::detail::async_executor();
+    auto &executor = uniffi::runtime::async_executor();
     PausedTask worker;
     ASSERT_TRUE(executor.enqueue([&] { worker.pause(); }));
     worker.wait_until_paused();
@@ -313,7 +313,7 @@ void test_continuation_move_failure() {
     auto delivered = std::make_shared<std::promise<void>>();
     auto delivery = delivered->get_future();
     auto continuation = std::move(result).then([delivered](auto completed) {
-        ASSERT_TRUE(uniffi::detail::async_executor().is_worker());
+        ASSERT_TRUE(uniffi::runtime::async_executor().is_worker());
         EXPECT_EXCEPTION(std::move(completed).get(), ValueMoveError);
         delivered->set_value();
     });
@@ -343,7 +343,7 @@ void test_shutdown_during_handle_creation() {
     };
     auto result = async_calls::uniffi::rust_call_async<int>(
         [&] {
-            uniffi::shutdown_async_executor();
+            uniffi::runtime::async_executor().shutdown();
             return reinterpret_cast<std::uint64_t>(&frees);
         },
         unexpected_ffi_call, unexpected_ffi_call,

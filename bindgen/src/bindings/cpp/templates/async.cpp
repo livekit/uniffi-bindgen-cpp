@@ -33,7 +33,7 @@ class RustFutureState : public std::enable_shared_from_this<RustFutureState> {
 
     bool start() {
         const auto self = this->shared_from_this();
-        auto &executor = ::uniffi::detail::async_executor();
+        auto &executor = ::uniffi::runtime::async_executor();
         bool poll_on_caller = false;
         {
             std::lock_guard<std::mutex> guard(mutex_);
@@ -133,7 +133,7 @@ class RustFutureState : public std::enable_shared_from_this<RustFutureState> {
             state = this->shared_from_this();
         }
 
-        if (!::uniffi::detail::enqueue_async([state] { state->drive(); })) {
+        if (!::uniffi::runtime::async_executor().enqueue([state] { state->drive(); })) {
             // Active operations keep the executor alive until their handles have been released.
             std::terminate();
         }
@@ -151,7 +151,7 @@ class RustFutureState : public std::enable_shared_from_this<RustFutureState> {
         const bool can_poll = poll_requested_ && !poll_outstanding_;
         // Shutdown closes admission before it runs the registered cancellations.
         if (!cancel_sent_ &&
-            (cancel_requested_ || (can_poll && !::uniffi::detail::begin_async_call()))) {
+            (cancel_requested_ || (can_poll && !::uniffi::runtime::async_executor().accepting()))) {
             cancel_sent_ = true;
             return Action::CancelFuture;
         }
@@ -229,7 +229,7 @@ class RustFutureState : public std::enable_shared_from_this<RustFutureState> {
     void complete_and_free() noexcept {
         // terminal_ was set under the mutex, so no further continuation can change failure_.
         complete_result(handle_, free_, failure_);
-        ::uniffi::detail::async_executor().untrack(operation_id_);
+        ::uniffi::runtime::async_executor().untrack(operation_id_);
     }
 
     virtual void complete_result(uint64_t handle, RustFutureHandleFn free,
@@ -307,7 +307,7 @@ Future<T> rust_call_async(RustFuture rust_future, RustFutureState::Poll poll,
             ::uniffi::FutureResult<T>(std::make_exception_ptr(::uniffi::AsyncExecutorError())));
         return Future<T>(std::move(completion_state), nullptr);
     };
-    if (!::uniffi::detail::begin_async_call()) {
+    if (!::uniffi::runtime::async_executor().accepting()) {
         return rejected();
     }
 
