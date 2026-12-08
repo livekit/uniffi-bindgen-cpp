@@ -39,6 +39,9 @@ Regardless of the generation method, these files are produced:
 * `path/to/definitions.cpp`
 * `path/to/definitions_scaffolding.hpp`
 
+When the input contains async functions, the generator also emits `runtime/async.hpp`.
+Keep the `runtime` directory alongside the generated headers that include it.
+
 # How to integrate bindings
 
 To integrate the bindings into your projects, simply add the generated bindings files to your project.
@@ -61,7 +64,7 @@ before calling `get()` or `then()`. The handle's `cancel()` can run while `get()
 has no effect after completion.
 
 One shared control executor drives all generated components linked into the same C++ library or
-executable. It owns one lazily started, joinable worker thread. Pending calls own state, not threads.
+executable. It starts one worker by default. Pending calls keep their own state.
 Rust's waker schedules work only when a future can make progress; there is no polling timer or
 blocking waiter per future. Each future's poll/cancel/complete/free operations are serialized.
 The first poll normally blocks the caller until Rust yields or completes, including any
@@ -84,19 +87,12 @@ Keep continuations and foreign callback startup/cancellation actions short and n
 blocking application work to an existing application worker pool or async I/O service. Waiting on an
 incomplete generated future from the control executor throws `std::logic_error` instead of deadlocking.
 
-Stop application producers, then call `uniffi::shutdown_async_executor()` from an application
-thread before unloading the bindings or the Rust library. Shutdown keeps admission open while
-caller-thread first polls finish, queuing new calls on the worker during that wait, then closes
-admission, cancels active calls, drains queued cleanup and continuations, and joins the worker.
-New calls to async Rust exports receive `uniffi::AsyncExecutorError` until an application thread
-calls `uniffi::start_async_executor()`. Starting an already running executor is harmless. A
-nonreturning first poll or application callback can prevent shutdown from completing. On the
-worker or inside a caller-thread first poll, shutdown throws `std::logic_error` and start returns
-immediately.
-
-The shared executor has process lifetime. At process exit, pending work and its Rust handles are
-left to process teardown. Python, Kotlin, and TypeScript UniFFI bindings likewise rely on their
-host runtimes for process exit. Use explicit shutdown when you need to drain outstanding work.
+Call `uniffi::runtime::async_executor()` during startup before launching concurrent producers.
+Pass `AsyncExecutorOptions` on that first call to choose the worker count. At shutdown, stop
+producers and call `uniffi::runtime::async_executor_shutdown()` from an application thread before
+unloading the bindings or Rust library. It waits for caller-thread first polls, cancels and drains
+outstanding work, joins the workers, and frees the shared executor. The next accessor call creates
+a fresh executor. A blocked first poll or callback can delay shutdown.
 
 Async callback-interface methods return `uniffi::ForeignFuture<T>` from their C++ implementation.
 The start function arranges application work, invokes exactly one supplied completion callback, and

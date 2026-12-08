@@ -70,6 +70,6 @@ int main() {
     ASSERT_FALSE(workers->ran_on_control.load());
 
     client.reset();
-    uniffi::shutdown_async_executor();
+    uniffi::runtime::async_executor().shutdown();
     workers->shutdown();
 }

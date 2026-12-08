@@ -100,7 +100,7 @@ class RustFutureProbe {
     PollCallback wait_for_pending_poll() { return wait_for_future(parked_.get_future()); }
 
     void wake_from_caller(PollCallback callback) {
-        ASSERT_FALSE(uniffi::detail::async_executor().is_worker());
+        ASSERT_FALSE(uniffi::runtime::async_executor().is_worker());
         wake_sent_ = true;
         callback.notify(wake);
     }
@@ -137,7 +137,7 @@ class RustFutureProbe {
         if (on_caller) {
             ASSERT_EQ(std::this_thread::get_id(), caller_);
         } else {
-            ASSERT_TRUE(uniffi::detail::async_executor().is_worker());
+            ASSERT_TRUE(uniffi::runtime::async_executor().is_worker());
         }
         // Even an inline Rust notification must return before the next FFI operation.
         ASSERT_FALSE(in_poll_);
@@ -156,7 +156,7 @@ class RustFutureProbe {
 
         in_poll_ = true;
         if (next_reply_ == 0) {
-            EXPECT_EXCEPTION(uniffi::shutdown_async_executor(), std::logic_error);
+            EXPECT_EXCEPTION(uniffi::runtime::async_executor().shutdown(), std::logic_error);
         }
         switch (replies_[next_reply_++]) {
         case PollReply::Park:
@@ -195,7 +195,7 @@ class RustFutureProbe {
 // A ready first poll completes on the caller even while the worker is paused.
 void test_first_poll_runs_on_caller() {
     PausedTask worker;
-    ASSERT_TRUE(uniffi::detail::async_executor().enqueue([&] { worker.pause(); }));
+    ASSERT_TRUE(uniffi::runtime::async_executor().enqueue([&] { worker.pause(); }));
     worker.wait_until_paused();
 
     RustFutureProbe immediate{PollReply::Ready};
@@ -227,7 +227,7 @@ void test_pending_to_ready() {
 
 // A future that wakes itself repeatedly yields the worker to other queued tasks.
 void test_rapid_wakes_yield() {
-    auto &executor = uniffi::detail::async_executor();
+    auto &executor = uniffi::runtime::async_executor();
     PausedTask worker;
     ASSERT_TRUE(executor.enqueue([&] { worker.pause(); }));
     worker.wait_until_paused();
@@ -313,7 +313,7 @@ void test_continuation_move_failure() {
     auto delivered = std::make_shared<std::promise<void>>();
     auto delivery = delivered->get_future();
     auto continuation = std::move(result).then([delivered](auto completed) {
-        ASSERT_TRUE(uniffi::detail::async_executor().is_worker());
+        ASSERT_TRUE(uniffi::runtime::async_executor().is_worker());
         EXPECT_EXCEPTION(std::move(completed).get(), ValueMoveError);
         delivered->set_value();
     });
@@ -348,7 +348,7 @@ class DeferredParser final : public async_calls::TestParserForeign {
 
 // A success queued while Rust's drop is being processed cannot complete the callback a second time.
 void test_completion_after_foreign_drop() {
-    auto &executor = uniffi::detail::async_executor();
+    auto &executor = uniffi::runtime::async_executor();
     struct CompletionRecord {
         unsigned calls = 0;
         std::int8_t status = -1;
@@ -388,7 +388,7 @@ void test_completion_after_foreign_drop() {
 
 // Shutdown cancels a pending Rust call before it can consume a rejected C++ callback result.
 void test_shutdown_cancels_before_repoll() {
-    auto &executor = uniffi::detail::async_executor();
+    auto &executor = uniffi::runtime::async_executor();
     PausedTask before_callback_start;
     PausedTask before_call_cancellation;
 
@@ -400,7 +400,7 @@ void test_shutdown_cancels_before_repoll() {
     before_callback_start.wait_until_paused();
     auto future = async_calls::wait_using_parser(std::make_shared<RejectedParser>());
 
-    auto stopping = std::async(std::launch::async, [] { uniffi::shutdown_async_executor(); });
+    auto stopping = std::async(std::launch::async, [] { uniffi::runtime::async_executor().shutdown(); });
     before_call_cancellation.wait_until_paused();
     ASSERT_FALSE(executor.accepting());
     before_callback_start.resume();
@@ -409,7 +409,7 @@ void test_shutdown_cancels_before_repoll() {
     executor.untrack(blocker);
     before_call_cancellation.resume();
     wait_for_future(stopping);
-    uniffi::start_async_executor();
+    uniffi::runtime::async_executor().start();
 }
 
 class ImmediateParser final : public async_calls::TestParserForeign {
@@ -427,13 +427,13 @@ class ImmediateParser final : public async_calls::TestParserForeign {
 // Shutdown waits for an in-flight caller-thread poll before it closes admission, so a callback
 // that starts during that poll is not rejected. It then cancels the call and frees the handle.
 void test_shutdown_during_first_poll() {
-    auto &executor = uniffi::detail::async_executor();
+    auto &executor = uniffi::runtime::async_executor();
     PausedTask first_poll;
     RustFutureProbe probe({PollReply::Park}, &first_poll);
     auto call = std::async(std::launch::async, [&] { return probe.start(); });
     first_poll.wait_until_paused();
 
-    auto stopping = std::async(std::launch::async, [] { uniffi::shutdown_async_executor(); });
+    auto stopping = std::async(std::launch::async, [] { uniffi::runtime::async_executor().shutdown(); });
     wait_for_deferred_first_poll(executor);
     ASSERT_TRUE(executor.accepting());
     ASSERT_EQ(stopping.wait_for(std::chrono::seconds(0)), std::future_status::timeout);
@@ -461,7 +461,7 @@ void test_shutdown_during_first_poll() {
     wait_for_future(stopping);
     probe.expect_steps({Step::Start, Step::Poll, Step::Cancel, Step::Complete, Step::Free});
     Trampoline::uniffi_free(handle);
-    uniffi::start_async_executor();
+    uniffi::runtime::async_executor().start();
 }
 
 } // namespace
@@ -492,7 +492,7 @@ void test_shutdown_during_handle_creation() {
     };
     auto result = async_calls::uniffi::rust_call_async<int>(
         [&] {
-            uniffi::shutdown_async_executor();
+            uniffi::runtime::async_executor().shutdown();
             return reinterpret_cast<std::uint64_t>(&frees);
         },
         unexpected_ffi_call, unexpected_ffi_call,
@@ -534,17 +534,17 @@ void test_foreign_states_across_restart() {
     using State = async_calls::uniffi::ForeignFutureTaskState;
     auto rejected = std::make_shared<State>();
     rejected->start(rejected);
-    uniffi::start_async_executor();
+    uniffi::runtime::async_executor().start();
     ASSERT_FALSE(rejected->can_start());
 
     auto previous = std::make_shared<State>();
     previous->start(previous);
     ASSERT_TRUE(previous->can_start());
-    uniffi::shutdown_async_executor();
-    uniffi::start_async_executor();
+    uniffi::runtime::async_executor().shutdown();
+    uniffi::runtime::async_executor().start();
     ASSERT_FALSE(previous->can_start());
     ASSERT_FALSE(previous->finish());
-    uniffi::shutdown_async_executor();
+    uniffi::runtime::async_executor().shutdown();
 }
 
 } // namespace executor_tests

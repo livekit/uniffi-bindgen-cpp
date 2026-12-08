@@ -4,11 +4,11 @@
 
 UniFFI uses the foreign bindings' runtime to schedule Rust future polls and completions. C++ has
 no default async runtime for this work. The generated bindings provide a shared
-[`AsyncExecutor`](../bindgen/src/bindings/cpp/templates/async.hpp) for async Rust exports and
+[`AsyncExecutor`][executor] for async Rust exports and
 C++ callback methods that Rust awaits.
 
-- **One worker thread.** Generated components in each linked executable or shared library share a
-  worker and a FIFO queue. [Executor][executor]
+- **One worker by default.** Generated components in each linked executable or shared library
+  share a FIFO queue and a configurable number of workers. [Executor][executor]
 - **UniFFI Rust future calls.** The wrapper obtains the future handle and normally calls
   `rust_future_poll` on the calling thread. If that poll reports `READY`, the wrapper calls
   `rust_future_complete` and `rust_future_free` there before returning `Future<T>`. The worker
@@ -19,10 +19,9 @@ C++ callback methods that Rust awaits.
   application threads. [Continuation delivery][completion] · [Wait guard][wait-guard]
 - **Async C++ callbacks.** When Rust awaits a C++ `ForeignFuture<T>`, the worker starts the
   callback and delivers its result or handles cancellation. [Callback bridge][callback-results]
-- **Shutdown and restart.** Call `shutdown_async_executor()` from an application thread to wait
-  for caller-thread first polls, close admission, cancel outstanding work, drain the queue, and
-  join the worker. Call `start_async_executor()` to reopen admission.
-  [Shutdown][shutdown] · [Restart][restart]
+- **Shutdown.** Call `uniffi::runtime::async_executor_shutdown()` from an application thread to
+  wait for caller-thread first polls, cancel and drain work, join the workers, and free the
+  executor. The next accessor call creates a fresh executor. [Shutdown][shutdown]
 
 The sequence adapts the [UniFFI Async Overview][upstream-sequence] to the C++ executor.
 
@@ -84,8 +83,10 @@ sequenceDiagram
 
 ## Execution model
 
-The `async_executor()` singleton creates a joinable worker on first use. The worker takes short
-tasks from a FIFO queue and sleeps on a condition variable when the queue is empty. The caller
+The `uniffi::runtime::async_executor()` accessor creates the executor on first use. Call it before
+launching concurrent producers. The first call can pass `AsyncExecutorOptions` to choose a worker
+count. Workers take tasks from a shared FIFO queue and sleep when the queue is empty. With more
+than one worker, callbacks can overlap and tasks can finish out of order. The caller
 normally runs the first poll before the wrapper returns. Rust code through its first suspension
 or completion, including synchronous C++ callbacks it invokes, blocks the calling thread.
 Pending Rust futures retain their state and wake callback. Each worker turn runs at most 64
@@ -97,7 +98,7 @@ flowchart LR
     A[Application thread] -->|First poll, complete and free if ready| R[Rust scaffolding]
     A -->|Publish ready result| F[C++ future]
     A -->|Queue first poll during shutdown wait| Q[Control queue]
-    Q --> W[One C++ worker]
+    Q --> W[C++ workers]
     W -->|Poll, cancel or finish| R
     R -->|Wake callback| Q
     W -->|Publish result| F
@@ -223,12 +224,12 @@ gate, a later drop just releases the C++ handle.
 
 ## Shutdown
 
-Stop producers before calling `shutdown_async_executor()` from an application thread. The executor
-first waits for caller-thread first polls to finish with admission open. Calls that start during
+Stop producers and wait for their calls to finish before calling
+`uniffi::runtime::async_executor_shutdown()` from an application thread. The executor first waits for caller-thread first polls to finish with admission open. Calls that start during
 that wait queue their first poll on the worker. A blocked first poll delays shutdown. After the
 caller-thread polls finish, the executor closes admission, requests cancellation for registered
-calls, drains the queue and in-flight work, and joins the worker. Continuation delivery retains its
-own registration until its callback is released. Keep control callbacks short so other calls and
+calls, drains the queue and in-flight work, joins the workers, and frees the executor. Continuation
+delivery retains its own registration until its callback is released. Keep control callbacks short so other calls and
 shutdown can make progress.
 [Drain and join][shutdown] · [Continuation registration][registration]
 
@@ -237,27 +238,18 @@ This covers a C++ callback that reports shutdown before the executor reaches the
 call's registered cancellation. The driver still completes a future that has already signaled
 `READY`. [Action selection][next-action]
 
-New C++ calls to async Rust exports receive `AsyncExecutorError` until an application thread calls
-`start_async_executor()`. Start waits for any concurrent shutdown to finish joining the worker,
-then opens admission. Calling start on a running executor is harmless. Operation IDs continue
-increasing across restarts. The callback trampoline checks admission and its own state before it
-starts work, so rejected or retired callbacks stay inactive after restart. [Restart][restart] ·
-[Callback bridge][callback-results]
+Shutdown throws `std::logic_error` when called from an executor worker or a caller-thread first
+poll. After shutdown, the next accessor call creates an executor and can set new options.
+[Shutdown guard][shutdown] · [Singleton lifetime][executor]
 
-On the worker or inside a caller-thread first poll, `shutdown_async_executor()` throws
-`std::logic_error` and `start_async_executor()` returns immediately.
-[Shutdown guard][shutdown] · [Start guard][restart]
-
-The singleton has process lifetime. Returning from `main` or calling `std::exit` leaves pending
-work and its Rust handles to process teardown. Python, Kotlin, and TypeScript UniFFI bindings
-likewise rely on their host runtimes for process exit. Use explicit shutdown before unloading
-the generated bindings or the Rust library. [Singleton lifetime][executor]
+At process exit, pending work and its Rust handles are left to process teardown. Use explicit
+shutdown before unloading the generated bindings or the Rust library.
 
 ### Rust-owned tasks during shutdown
 
 A task driven by a Rust runtime can still be awaiting a C++ callback when shutdown cancels it or
-rejects its startup. A callback that Rust invokes while the executor is stopped is rejected the
-same way. The bridge completes the callback with status code 3 and an empty error buffer.
+rejects its startup after admission closes. The bridge completes the callback with status code 3
+and an empty error buffer.
 UniFFI lifts that status through the same branch as code 2, creating an
 `UnexpectedUniFFICallbackError`. [Callback cancellation status][callback-entry] ·
 [UniFFI status handling][rust-foreign-return]
@@ -279,12 +271,12 @@ method or when conversion to the declared error type fails. [Result handling][ru
 [rust-foreign-return]: https://github.com/mozilla/uniffi-rs/blob/05b45b110f652d58d94c653992aeb3adc3a094f4/uniffi_core/src/ffi_converter_traits.rs#L357-L395
 [rust-foreign-result]: https://github.com/mozilla/uniffi-rs/blob/05b45b110f652d58d94c653992aeb3adc3a094f4/uniffi_core/src/ffi_converter_impls.rs#L516-L540
 [rust-callback-conversion]: https://github.com/mozilla/uniffi-rs/blob/05b45b110f652d58d94c653992aeb3adc3a094f4/uniffi_core/src/ffi/callbackinterface.rs#L150-L210
-[executor]: ../bindgen/src/bindings/cpp/templates/async.hpp#L20-L205
+[executor]: ../bindgen/src/bindings/cpp/runtime/async.hpp#L33-L255
 [drive]: ../bindgen/src/bindings/cpp/templates/async.cpp#L236-L322
-[future]: ../bindgen/src/bindings/cpp/templates/async.hpp#L457-L588
-[cancel-handle]: ../bindgen/src/bindings/cpp/templates/async.hpp#L435-L453
-[completion]: ../bindgen/src/bindings/cpp/templates/async.hpp#L345-L430
-[wait-guard]: ../bindgen/src/bindings/cpp/templates/async.hpp#L219-L223
+[future]: ../bindgen/src/bindings/cpp/templates/async.hpp#L287-L376
+[cancel-handle]: ../bindgen/src/bindings/cpp/templates/async.hpp#L223-L241
+[completion]: ../bindgen/src/bindings/cpp/templates/async.hpp#L133-L218
+[wait-guard]: ../bindgen/src/bindings/cpp/templates/async.hpp#L15-L20
 [function]: ../bindgen/src/bindings/cpp/templates/fn_def.cpp#L1-L14
 [object]: ../bindgen/src/bindings/cpp/templates/obj.cpp#L32-L72
 [value-methods]: ../bindgen/src/bindings/cpp/templates/value_methods.cpp#L1-L14
@@ -305,6 +297,5 @@ method or when conversion to the declared error type fails. [Result handling][ru
 [callback-results]: ../bindgen/src/bindings/cpp/templates/callback_iface_tmpl.cpp#L24-L140
 [foreign-state]: ../bindgen/src/bindings/cpp/templates/async.cpp#L7-L102
 [foreign-drop]: ../bindgen/src/bindings/cpp/templates/async.cpp#L70-L113
-[shutdown]: ../bindgen/src/bindings/cpp/templates/async.hpp#L105-L136
-[restart]: ../bindgen/src/bindings/cpp/templates/async.hpp#L89-L101
-[registration]: ../bindgen/src/bindings/cpp/templates/async.hpp#L335-L343
+[shutdown]: ../bindgen/src/bindings/cpp/runtime/async.hpp#L131-L167
+[registration]: ../bindgen/src/bindings/cpp/templates/async.hpp#L121-L131

@@ -6,8 +6,8 @@ constexpr int8_t UNIFFI_RUST_FUTURE_POLL_WAKE = 1;
 // operation's cancel action, and sends a cancelled result exactly once.
 class ForeignFutureTaskState {
   public:
-    void enqueue_or_cancel(::uniffi::AsyncTask task) noexcept {
-        if (!::uniffi::detail::enqueue_async(std::move(task))) {
+    void enqueue_or_cancel(::uniffi::runtime::AsyncTask task) noexcept {
+        if (!::uniffi::runtime::async_executor().enqueue(std::move(task))) {
             cancel();
         }
     }
@@ -15,7 +15,7 @@ class ForeignFutureTaskState {
     void start(const std::shared_ptr<ForeignFutureTaskState> &self) {
         std::lock_guard<std::mutex> guard(mutex_);
         auto weak = std::weak_ptr<ForeignFutureTaskState>(self);
-        operation_id_ = ::uniffi::detail::async_executor().track([weak] {
+        operation_id_ = ::uniffi::runtime::async_executor().track([weak] {
             if (auto state = weak.lock()) {
                 state->enqueue_or_cancel([state] { state->cancel(); });
             }
@@ -39,7 +39,7 @@ class ForeignFutureTaskState {
             cancel = std::move(cancel_);
             complete_cancelled = std::move(complete_cancelled_);
         }
-        ::uniffi::detail::async_executor().untrack(operation_id_);
+        ::uniffi::runtime::async_executor().untrack(operation_id_);
         // Releasing captures can destroy application objects; do it outside the state mutex.
         return true;
     }
@@ -89,7 +89,7 @@ class ForeignFutureTaskState {
         if (complete_cancelled) {
             complete_cancelled();
         }
-        ::uniffi::detail::async_executor().untrack(operation_id_);
+        ::uniffi::runtime::async_executor().untrack(operation_id_);
     }
 
   private:
@@ -144,7 +144,7 @@ class RustFutureState : public std::enable_shared_from_this<RustFutureState> {
 
     bool start() {
         const auto self = this->shared_from_this();
-        auto &executor = ::uniffi::detail::async_executor();
+        auto &executor = ::uniffi::runtime::async_executor();
         bool poll_on_caller = false;
         {
             std::lock_guard<std::mutex> guard(mutex_);
@@ -244,7 +244,7 @@ class RustFutureState : public std::enable_shared_from_this<RustFutureState> {
             state = this->shared_from_this();
         }
 
-        if (!::uniffi::detail::enqueue_async([state] { state->drive(); })) {
+        if (!::uniffi::runtime::async_executor().enqueue([state] { state->drive(); })) {
             // Active operations keep the executor alive until their handles have been released.
             std::terminate();
         }
@@ -262,7 +262,7 @@ class RustFutureState : public std::enable_shared_from_this<RustFutureState> {
         const bool can_poll = poll_requested_ && !poll_outstanding_;
         // Shutdown closes admission before it runs the registered cancellations.
         if (!cancel_sent_ &&
-            (cancel_requested_ || (can_poll && !::uniffi::detail::begin_async_call()))) {
+            (cancel_requested_ || (can_poll && !::uniffi::runtime::async_executor().accepting()))) {
             cancel_sent_ = true;
             return Action::CancelFuture;
         }
@@ -340,7 +340,7 @@ class RustFutureState : public std::enable_shared_from_this<RustFutureState> {
     void complete_and_free() noexcept {
         // terminal_ was set under the mutex, so no further continuation can change failure_.
         complete_result(handle_, free_, failure_);
-        ::uniffi::detail::async_executor().untrack(operation_id_);
+        ::uniffi::runtime::async_executor().untrack(operation_id_);
     }
 
     virtual void complete_result(uint64_t handle, RustFutureHandleFn free,
@@ -418,7 +418,7 @@ Future<T> rust_call_async(RustFuture rust_future, RustFutureState::Poll poll,
             ::uniffi::FutureResult<T>(std::make_exception_ptr(::uniffi::AsyncExecutorError())));
         return Future<T>(std::move(completion_state), nullptr);
     };
-    if (!::uniffi::detail::begin_async_call()) {
+    if (!::uniffi::runtime::async_executor().accepting()) {
         return rejected();
     }
 

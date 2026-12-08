@@ -17,7 +17,7 @@ class WorkerPool {
     }
     ~WorkerPool() { shutdown(); }
 
-    bool enqueue(uniffi::AsyncTask task) {
+    bool enqueue(uniffi::runtime::AsyncTask task) {
         {
             std::lock_guard<std::mutex> lock(mutex_);
             if (!accepting_ || tasks_.size() >= capacity_) {
@@ -57,7 +57,7 @@ class WorkerPool {
   private:
     void run() {
         for (;;) {
-            uniffi::AsyncTask task;
+            uniffi::runtime::AsyncTask task;
             {
                 std::unique_lock<std::mutex> lock(mutex_);
                 ready_.wait(lock, [this] { return !accepting_ || !tasks_.empty(); });
@@ -68,7 +68,7 @@ class WorkerPool {
                 tasks_.pop_front();
                 ++running_;
             }
-            if (uniffi::detail::async_executor().is_worker()) {
+            if (uniffi::runtime::async_executor().is_worker()) {
                 ran_on_control = true;
             }
             task();
@@ -82,7 +82,7 @@ class WorkerPool {
     }
     std::mutex mutex_;
     std::condition_variable ready_, idle_;
-    std::deque<uniffi::AsyncTask> tasks_;
+    std::deque<uniffi::runtime::AsyncTask> tasks_;
     std::vector<std::thread> workers_;
     const size_t capacity_;
     size_t running_ = 0;

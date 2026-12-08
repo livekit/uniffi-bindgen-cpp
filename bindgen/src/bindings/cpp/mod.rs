@@ -114,6 +114,21 @@ impl BindingGenerator for CppBindingGenerator {
             }
         }
 
+        // Async support
+        if components
+            .iter()
+            .any(|component| component.ci.has_async_fns())
+        {
+            // Copy the runtime/async.hpp file alongside generated bindings
+            // so they compile without the bindgen source tree
+            let runtime_dir = settings.out_dir.join("runtime");
+            fs::create_dir_all(&runtime_dir)?;
+            fs::write(
+                runtime_dir.join("async.hpp"),
+                include_str!("runtime/async.hpp"),
+            )?;
+        }
+
         Ok(())
     }
 }

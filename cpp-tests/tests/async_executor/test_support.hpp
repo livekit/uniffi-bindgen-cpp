@@ -6,7 +6,7 @@
 
 namespace executor_tests {
 
-uniffi::detail::AsyncExecutor &executor_from_peer();
+uniffi::runtime::AsyncExecutor &executor_from_peer();
 void test_rust_future_lifecycle();
 void test_shutdown_during_handle_creation();
 

@@ -67,7 +67,7 @@ class TestAsyncParser final : public async_calls::TestParserForeign {
     ~TestAsyncParser() override { destruction_count_->fetch_add(1); }
 
     uniffi::ForeignFuture<std::string> stringify(int32_t value) override {
-        ASSERT_TRUE(::uniffi::detail::async_executor().is_worker());
+        ASSERT_TRUE(::uniffi::runtime::async_executor().is_worker());
         return uniffi::ForeignFuture<std::string>([value](auto success, auto failure) {
             success(std::to_string(value));
             // Only the first completion should reach Rust.
@@ -260,14 +260,14 @@ int main() {
     // A continuation runs on the shared executor and cannot block it waiting on another call.
     auto callback_done = std::make_shared<std::promise<void>>();
     auto nested = std::move(futures::always_ready()).then([callback_done](auto result) {
-        ASSERT_TRUE(uniffi::detail::async_executor().is_worker());
+        ASSERT_TRUE(uniffi::runtime::async_executor().is_worker());
         ASSERT_TRUE(std::move(result).get());
         auto inner = async_calls::pending();
         EXPECT_EXCEPTION(inner.get(), std::logic_error);
         EXPECT_EXCEPTION(inner.wait(), std::logic_error);
         EXPECT_EXCEPTION(inner.wait_for(1ms), std::logic_error);
         ASSERT_EQ(inner.wait_for(0ms), std::future_status::timeout);
-        EXPECT_EXCEPTION(uniffi::shutdown_async_executor(), std::logic_error);
+        EXPECT_EXCEPTION(uniffi::runtime::async_executor().shutdown(), std::logic_error);
         callback_done->set_value();
     });
     ASSERT_EQ(std::future_status::ready, callback_done->get_future().wait_for(5s));
@@ -304,7 +304,7 @@ int main() {
     auto shutdown_foreign = async_calls::wait_using_parser(
         std::make_shared<TestAsyncParser>(started_count, cancellation_count, destruction_count));
     eventually([&] { return started_count->load() > callbacks_started; });
-    uniffi::shutdown_async_executor();
+    uniffi::runtime::async_executor().shutdown();
     stop_producers.store(true);
     for (auto &producer : producers) {
         producer.join();
@@ -312,7 +312,7 @@ int main() {
     EXPECT_EXCEPTION(static_cast<void>(std::move(late_continuation).then([](auto) {})),
                      uniffi::AsyncExecutorError);
     ASSERT_TRUE(late_continuation.get());
-    uniffi::shutdown_async_executor(); // Idempotent.
+    uniffi::runtime::async_executor().shutdown(); // Idempotent.
     EXPECT_EXCEPTION(wait_for_future(shutdown_pending), uniffi::AsyncCancelledError);
     EXPECT_EXCEPTION(wait_for_future(shutdown_foreign), uniffi::AsyncCancelledError);
     ASSERT_EQ(cancellation_count->load(), callbacks_cancelled + 1);
